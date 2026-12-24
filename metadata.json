@@ -1,0 +1,8 @@
+{
+  "name": "Innere Wirklichkeit",
+  "description": "Meditative 16:9-Animation zur Selbstreflexion und Bewusstseinsentwicklung mit hypnotischer Schicht-Rotation, Atempuls, fließenden Farben, optionalem Ambient-Klang und Videoaufnahme.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

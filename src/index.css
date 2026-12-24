@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-sans: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --color-obsidian: #050507;
+  --color-ivory: #F4F1EA;
+  --color-amber-gold: #E5A952;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #050507;
+    color: #F4F1EA;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+}
+
+/* Luminous glass surface echoing the painting's atmosphere */
+.aura-glass {
+  background: var(--aura-surface, rgba(12, 14, 22, 0.56));
+  border: 1px solid var(--aura-border, rgba(236, 192, 120, 0.22));
+  box-shadow:
+    0 12px 42px rgba(0, 0, 0, 0.58),
+    0 0 28px var(--aura-glow, rgba(229, 169, 82, 0.16)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.aura-popover {
+  background: var(--aura-popover, rgba(12, 14, 22, 0.78));
+  border: 1px solid var(--aura-border, rgba(236, 192, 120, 0.24));
+  box-shadow:
+    0 18px 54px rgba(0, 0, 0, 0.68),
+    0 0 36px var(--aura-glow, rgba(229, 169, 82, 0.18)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+/* Delicate luminous light-thread range sliders */
+input[type="range"].gallery-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 2px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    var(--aura-accent, #ECC078) 0%,
+    var(--aura-accent, #ECC078) var(--slider-pct, 66%),
+    rgba(244, 241, 234, 0.16) var(--slider-pct, 66%),
+    rgba(244, 241, 234, 0.16) 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].gallery-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #F4F1EA;
+  border: 1.5px solid var(--aura-accent, #ECC078);
+  box-shadow:
+    0 0 12px var(--aura-accent, #ECC078),
+    0 0 4px rgba(244, 241, 234, 0.7);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease;
+}
+
+input[type="range"].gallery-slider:hover::-webkit-slider-thumb,
+input[type="range"].gallery-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow:
+    0 0 16px var(--aura-accent, #ECC078),
+    0 0 6px rgba(255, 255, 255, 0.85);
+}
+
+input[type="range"].gallery-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #F4F1EA;
+  border: 1.5px solid var(--aura-accent, #ECC078);
+  box-shadow:
+    0 0 12px var(--aura-accent, #ECC078),
+    0 0 4px rgba(244, 241, 234, 0.7);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease;
+}
+
+input[type="range"].gallery-slider:hover::-moz-range-thumb,
+input[type="range"].gallery-slider:focus-visible::-moz-range-thumb {
+  transform: scale(1.22);
+}
+
+/* Ephemeral luminous light ring on tap or click */
+@keyframes light-ring-expand {
+  0% {
+    transform: translate(-50%, -50%) scale(0.22);
+    opacity: 0.85;
+  }
+  55% {
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes light-ring-core {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.25);
+    opacity: 0;
+  }
+}
+
+.animate-light-ring {
+  animation: light-ring-expand 1150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-light-ring-core {
+  animation: light-ring-core 900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Compositor-only soft luminous breathing aura behind the translucent glass Hero CTA */
+@keyframes hero-cta-glow {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.42;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.85;
+  }
+}
+
+.animate-hero-cta-glow {
+  will-change: transform, opacity;
+  animation: hero-cta-glow 3.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-light-ring,
+  .animate-light-ring-core {
+    animation-duration: 500ms;
+  }
+
+  .animate-hero-cta-glow {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+
+
