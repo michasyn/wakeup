@@ -7,28 +7,41 @@ export interface EnableAudioOptions {
 
 const TARGET_GAIN = 0.82;
 const SILENT_GAIN = 0.0001;
+const OVERLAP_SECONDS = 10.0;
+const LOOKAHEAD_SECONDS = 15.0;
+const SCHEDULER_INTERVAL_MS = 1000;
 
 /**
- * Streams the background MP3 track through a Web Audio graph so we get:
- * - Click-free fade-in / fade-out transitions
- * - Synchronized pause/resume with the visual animation
+ * Plays the background MP3 track through a sample-accurate Web Audio buffer scheduler:
+ * - Seamless 10-second pure overlap between the end of one pass and the start of the next
+ * - Exact sample-level pause & resume (including mid-overlap) via AudioContext suspend/resume
+ * - Click-free fade-in / fade-out transitions and transparent peak protection
  * - Calm, smoothed frequency-envelope energy for subtle portal light breathing
  * - Direct MediaStream audio output for 16:9 / 9:16 WebM video recordings
  */
 export class BackgroundMusicPlayer {
-  private audioEl: HTMLAudioElement | null = null;
   private ctx: AudioContext | null = null;
-  private sourceNode: MediaElementAudioSourceNode | null = null;
+  private mixBus: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private mediaDest: MediaStreamAudioDestinationNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
 
+  private audioBuffer: AudioBuffer | null = null;
+  private loadPromise: Promise<AudioBuffer | null> | null = null;
+  private activeSources = new Set<AudioBufferSourceNode>();
+
   private enabled = false;
   private playbackActive = true;
   private initialized = false;
+  private disposed = false;
+  private hasStartedPlayback = false;
+  private nextStartTime = 0;
+
   private smoothedEnergy = 0;
-  private pauseTimerId: number | null = null;
+  private suspendTimerId: number | null = null;
+  private schedulerTimerId: number | null = null;
 
   public isEnabled(): boolean {
     return this.enabled;
@@ -43,15 +56,31 @@ export class BackgroundMusicPlayer {
     return this.mediaDest.stream;
   }
 
-  private clearPauseTimer(): void {
-    if (this.pauseTimerId !== null) {
-      window.clearTimeout(this.pauseTimerId);
-      this.pauseTimerId = null;
+  private clearSuspendTimer(): void {
+    if (this.suspendTimerId !== null) {
+      window.clearTimeout(this.suspendTimerId);
+      this.suspendTimerId = null;
     }
   }
 
+  private stopScheduler(): void {
+    if (this.schedulerTimerId !== null) {
+      window.clearInterval(this.schedulerTimerId);
+      this.schedulerTimerId = null;
+    }
+  }
+
+  private startScheduler(): void {
+    this.stopScheduler();
+    this.scheduleAhead();
+    this.schedulerTimerId = window.setInterval(() => {
+      this.scheduleAhead();
+    }, SCHEDULER_INTERVAL_MS);
+  }
+
   private ensureInitialized(): boolean {
-    if (this.initialized && this.ctx && this.audioEl && this.masterGain) {
+    if (this.disposed) return false;
+    if (this.initialized && this.ctx && this.mixBus && this.masterGain) {
       return true;
     }
 
@@ -60,15 +89,18 @@ export class BackgroundMusicPlayer {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return false;
 
-    const audioEl = new Audio(BACKGROUND_MUSIC_URL);
-    audioEl.loop = true;
-    audioEl.preload = 'auto';
-    audioEl.crossOrigin = 'anonymous';
-    // Keep playback inline on iOS Safari
-    audioEl.setAttribute('playsinline', 'true');
-
     const ctx = new AudioCtx();
-    const sourceNode = ctx.createMediaElementSource(audioEl);
+
+    const mixBus = ctx.createGain();
+    mixBus.gain.value = 1.0;
+
+    // Transparent safety limiter prevents digital clipping during pure overlap peaks
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1.5;
+    limiter.knee.value = 3.0;
+    limiter.ratio.value = 12.0;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.15;
 
     const masterGain = ctx.createGain();
     masterGain.gain.value = SILENT_GAIN;
@@ -79,21 +111,99 @@ export class BackgroundMusicPlayer {
 
     const mediaDest = ctx.createMediaStreamDestination();
 
-    // Route: AudioElement -> MasterGain -> Speakers + Analyser + Video Recorder Stream
-    sourceNode.connect(masterGain);
+    // Route: BufferSources -> MixBus -> Limiter -> MasterGain -> Speakers + Analyser + Recorder
+    mixBus.connect(limiter);
+    limiter.connect(masterGain);
     masterGain.connect(ctx.destination);
     masterGain.connect(analyser);
     masterGain.connect(mediaDest);
 
-    this.audioEl = audioEl;
     this.ctx = ctx;
-    this.sourceNode = sourceNode;
+    this.mixBus = mixBus;
+    this.limiter = limiter;
     this.masterGain = masterGain;
     this.analyser = analyser;
     this.mediaDest = mediaDest;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
     this.initialized = true;
     return true;
+  }
+
+  private async ensureBufferLoaded(): Promise<AudioBuffer | null> {
+    if (this.audioBuffer) return this.audioBuffer;
+    if (!this.ctx || this.disposed) return null;
+
+    if (!this.loadPromise) {
+      const ctx = this.ctx;
+      this.loadPromise = (async () => {
+        try {
+          const response = await fetch(BACKGROUND_MUSIC_URL);
+          if (!response.ok) return null;
+          const arrayBuffer = await response.arrayBuffer();
+          if (this.disposed || this.ctx !== ctx) return null;
+          const decoded = await ctx.decodeAudioData(arrayBuffer);
+          if (this.disposed || this.ctx !== ctx) return null;
+          this.audioBuffer = decoded;
+          return decoded;
+        } catch {
+          return null;
+        } finally {
+          if (!this.audioBuffer) {
+            this.loadPromise = null;
+          }
+        }
+      })();
+    }
+
+    return this.loadPromise;
+  }
+
+  private scheduleAhead(): void {
+    if (
+      this.disposed ||
+      !this.enabled ||
+      !this.playbackActive ||
+      !this.ctx ||
+      !this.mixBus ||
+      !this.audioBuffer ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const duration = this.audioBuffer.duration;
+    if (!Number.isFinite(duration) || duration <= 0.1) return;
+
+    const overlap = Math.min(OVERLAP_SECONDS, duration * 0.45);
+    const stride = Math.max(0.5, duration - overlap);
+    const now = this.ctx.currentTime;
+
+    if (!this.hasStartedPlayback) {
+      this.nextStartTime = now + 0.04;
+      this.hasStartedPlayback = true;
+    } else if (this.nextStartTime < now) {
+      // Recover cleanly if system clock jumped after OS sleep
+      this.nextStartTime = now + 0.04;
+    }
+
+    while (this.nextStartTime <= now + LOOKAHEAD_SECONDS) {
+      const source = this.ctx.createBufferSource();
+      source.buffer = this.audioBuffer;
+      source.connect(this.mixBus);
+
+      this.activeSources.add(source);
+      source.onended = () => {
+        this.activeSources.delete(source);
+        try {
+          source.disconnect();
+        } catch {
+          // Ignore disconnect errors on cleanup
+        }
+      };
+
+      source.start(this.nextStartTime);
+      this.nextStartTime += stride;
+    }
   }
 
   private rampGainTo(target: number, durationSec: number): void {
@@ -108,16 +218,52 @@ export class BackgroundMusicPlayer {
     gainParam.setTargetAtTime(Math.max(SILENT_GAIN, target), now, timeConstant);
   }
 
-  private scheduleGentlePause(fadeDurationSec: number): void {
-    this.clearPauseTimer();
+  private scheduleGentleSuspend(fadeDurationSec: number): void {
+    this.clearSuspendTimer();
+    this.stopScheduler();
     this.rampGainTo(SILENT_GAIN, fadeDurationSec);
+
     const delayMs = Math.round(fadeDurationSec * 1000) + 60;
-    this.pauseTimerId = window.setTimeout(() => {
-      this.pauseTimerId = null;
-      if ((!this.enabled || !this.playbackActive) && this.audioEl && !this.audioEl.paused) {
-        this.audioEl.pause();
+    this.suspendTimerId = window.setTimeout(() => {
+      this.suspendTimerId = null;
+      if ((!this.enabled || !this.playbackActive) && this.ctx && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
       }
     }, delayMs);
+  }
+
+  private async resumeAndPlay(fadeDurationSec: number): Promise<boolean> {
+    if (!this.ctx || !this.masterGain || this.disposed) return false;
+
+    this.clearSuspendTimer();
+
+    try {
+      // Unlock/resume AudioContext immediately within user gesture before async fetch/decode
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+
+      const buffer = await this.ensureBufferLoaded();
+      if (!buffer || this.disposed) return false;
+
+      if (!this.enabled || !this.playbackActive) {
+        this.rampGainTo(SILENT_GAIN, 0.08);
+        if (this.ctx.state === 'running') {
+          await this.ctx.suspend();
+        }
+        return this.enabled;
+      }
+
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+
+      this.startScheduler();
+      this.rampGainTo(TARGET_GAIN, fadeDurationSec);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public async setEnabled(enable: boolean, options?: EnableAudioOptions): Promise<boolean> {
@@ -126,37 +272,34 @@ export class BackgroundMusicPlayer {
     }
 
     if (enable) {
-      if (!this.ensureInitialized() || !this.ctx || !this.audioEl || !this.masterGain) {
+      if (!this.ensureInitialized() || !this.ctx || !this.masterGain) {
         return false;
       }
 
-      this.clearPauseTimer();
+      this.enabled = true;
 
-      try {
-        if (this.ctx.state === 'suspended') {
-          await this.ctx.resume();
+      if (this.playbackActive) {
+        const ok = await this.resumeAndPlay(options?.fadeDurationSec ?? 0.9);
+        if (!ok && !this.disposed) {
+          this.enabled = false;
+          return false;
         }
-        this.enabled = true;
-
-        if (this.playbackActive) {
-          await this.audioEl.play();
-          this.rampGainTo(TARGET_GAIN, options?.fadeDurationSec ?? 0.9);
-        } else {
-          // Remain enabled in paused state; will fade in seamlessly when playback resumes
-          this.rampGainTo(SILENT_GAIN, 0.12);
-          if (!this.audioEl.paused) {
-            this.audioEl.pause();
-          }
+        return this.enabled;
+      } else {
+        // Remain enabled in paused state; preload buffer and keep AudioContext frozen
+        this.clearSuspendTimer();
+        this.stopScheduler();
+        this.rampGainTo(SILENT_GAIN, 0.08);
+        if (this.ctx.state === 'running') {
+          this.ctx.suspend().catch(() => {});
         }
+        void this.ensureBufferLoaded();
         return true;
-      } catch {
-        this.enabled = false;
-        return false;
       }
     } else {
       this.enabled = false;
       if (this.initialized) {
-        this.scheduleGentlePause(options?.fadeDurationSec ?? 0.35);
+        this.scheduleGentleSuspend(options?.fadeDurationSec ?? 0.35);
       }
       return false;
     }
@@ -166,27 +309,14 @@ export class BackgroundMusicPlayer {
     if (this.playbackActive === active) return;
     this.playbackActive = active;
 
-    if (!this.enabled || !this.initialized || !this.ctx || !this.audioEl) {
+    if (!this.enabled || !this.initialized || !this.ctx) {
       return;
     }
 
     if (active) {
-      this.clearPauseTimer();
-      const resumePlayback = async () => {
-        if (!this.ctx || !this.audioEl || !this.enabled || !this.playbackActive) return;
-        try {
-          if (this.ctx.state === 'suspended') {
-            await this.ctx.resume();
-          }
-          await this.audioEl.play();
-          this.rampGainTo(TARGET_GAIN, 0.55);
-        } catch {
-          // Ignore transient resume block; user can tap Musik button anytime
-        }
-      };
-      void resumePlayback();
+      void this.resumeAndPlay(0.5);
     } else {
-      this.scheduleGentlePause(0.38);
+      this.scheduleGentleSuspend(0.35);
     }
   }
 
@@ -203,8 +333,9 @@ export class BackgroundMusicPlayer {
       this.playbackActive &&
       this.analyser &&
       this.freqBins &&
-      this.audioEl &&
-      !this.audioEl.paused
+      this.ctx &&
+      this.ctx.state === 'running' &&
+      this.activeSources.size > 0
     ) {
       this.analyser.getByteFrequencyData(this.freqBins);
 
@@ -240,41 +371,30 @@ export class BackgroundMusicPlayer {
   }
 
   public dispose(): void {
-    this.clearPauseTimer();
+    this.disposed = true;
+    this.clearSuspendTimer();
+    this.stopScheduler();
     this.enabled = false;
     this.smoothedEnergy = 0;
 
-    if (this.audioEl) {
+    for (const source of this.activeSources) {
       try {
-        this.audioEl.pause();
-        this.audioEl.removeAttribute('src');
-        this.audioEl.load();
+        source.onended = null;
+        source.stop();
+        source.disconnect();
       } catch {
         // Ignore cleanup errors
       }
     }
+    this.activeSources.clear();
 
-    if (this.sourceNode) {
-      try {
-        this.sourceNode.disconnect();
-      } catch {
-        // Ignore
-      }
-    }
-
-    if (this.masterGain) {
-      try {
-        this.masterGain.disconnect();
-      } catch {
-        // Ignore
-      }
-    }
-
-    if (this.analyser) {
-      try {
-        this.analyser.disconnect();
-      } catch {
-        // Ignore
+    for (const node of [this.mixBus, this.limiter, this.masterGain, this.analyser]) {
+      if (node) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore
+        }
       }
     }
 
@@ -282,13 +402,16 @@ export class BackgroundMusicPlayer {
       this.ctx.close().catch(() => {});
     }
 
-    this.audioEl = null;
     this.ctx = null;
-    this.sourceNode = null;
+    this.mixBus = null;
+    this.limiter = null;
     this.masterGain = null;
     this.analyser = null;
     this.mediaDest = null;
     this.freqBins = null;
+    this.audioBuffer = null;
+    this.loadPromise = null;
+    this.hasStartedPlayback = false;
     this.initialized = false;
   }
 }

@@ -4,7 +4,7 @@ export const ARTWORK_REFLECTION_URL = `${ASSET_BASE}assets/aistudio/DALL_E_2025-
 
 export const ARTWORK_LIGHT_URL = `${ASSET_BASE}assets/aistudio/DALL_E_2025-09-05_20.52.39_-_A_surreal_image_titled__The_Shadow_Sides_of_the_Self___featuring_a_full_human_figure_in_a_circular_composition_where_the_shadow_side_forms_the_lower_h_246b07d5.webp`;
 
-export const BACKGROUND_MUSIC_URL = `${ASSET_BASE}assets/aistudio/MICHASYN-wake-up2_eba18c95.mp3`;
+export const BACKGROUND_MUSIC_URL = `${ASSET_BASE}assets/aistudio/MICHASYN-wake-up2_504edf1d.mp3`;
 
 export type LoopDuration = 40 | 64 | 96;
 export type RotationTurns = 1 | 2 | 3;
